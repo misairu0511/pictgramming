@@ -4,4 +4,6 @@ logs/
 serviceAccountKey.json
 実験の手引き.docx
 ~$実験の手引き.docx
+*.csv
+analysis_output/
 
