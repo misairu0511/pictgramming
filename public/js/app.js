@@ -2657,6 +2657,12 @@ function buildTutorialSteps(tutKey) {
         text: '各ステージのクリア条件は「🎯 目標」に書かれています。'
       },
       {
+        target: 'btn-measure-tool',
+        onTopElements: ['#btn-measure-tool', '.stage-frame'],
+        pos: 'bottom',
+        text: '「📏 距離を測る」をオンにすると、画面上の2点をクリックして距離を測れます。'
+      },
+      {
         target: 'java-editor',
         onTopElements: ['#java-editor', '.editor-toolbar'],
         pos: 'left',
