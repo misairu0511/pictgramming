@@ -3010,8 +3010,9 @@ function startTutorialForStage(targetStageId, force = false) {
   let activeStepEl = null;
   let activeStepCfg = null;
   let userCustomBubblePos = null;
+  let stepAnchorOffset = null;
 
-  function updateTutorialPosition(immediate = false) {
+  function updateTutorialPosition(immediate = false, recalculate = true) {
     if (!activeStepEl || !activeStepCfg || overlay.hidden) return;
     const rect = activeStepEl.getBoundingClientRect();
     const pad = 10;
@@ -3082,16 +3083,26 @@ function startTutorialForStage(targetStageId, force = false) {
       );
     };
 
-    // ユーザーが手動でドラッグ移動した位置があり、かつ現在の強調対象と重ならない場合はその位置を維持
+    // ユーザーが手動でドラッグ移動した位置がある場合の処理
     if (userCustomBubblePos) {
       const clampedUserLeft = Math.max(12, Math.min(vw - bw - 12, userCustomBubblePos.left));
       const clampedUserTop = Math.max(12, Math.min(vh - bh - 12, userCustomBubblePos.top));
       const userBox = { left: clampedUserLeft, top: clampedUserTop, right: clampedUserLeft + bw, bottom: clampedUserTop + bh };
-      if (getOverlap(userBox, rect, 8) === 0) {
+      // スクロール中は手動位置をそのまま維持し、ステップ切替時のみ強調対象と重ならないか確認する
+      if (!recalculate || getOverlap(userBox, rect, 8) === 0) {
         bubble.style.left = clampedUserLeft + 'px';
         bubble.style.top = clampedUserTop + 'px';
         return;
       }
+    }
+
+    // スクロール時は候補の再探索を行わず、現在のステップで決まった対象要素からの相対位置を追従させる（急なワープを防止）
+    if (!recalculate && stepAnchorOffset) {
+      const followLeft = Math.max(12, Math.min(vw - bw - 12, Math.round(rect.left + stepAnchorOffset.dx)));
+      const followTop = Math.max(12, Math.min(vh - bh - 12, Math.round(rect.top + stepAnchorOffset.dy)));
+      bubble.style.left = followLeft + 'px';
+      bubble.style.top = followTop + 'px';
+      return;
     }
 
     const gap = 12;
@@ -3145,6 +3156,10 @@ function startTutorialForStage(targetStageId, force = false) {
       }
     }
 
+    stepAnchorOffset = {
+      dx: bestPos.left - rect.left,
+      dy: bestPos.top - rect.top
+    };
     bubble.style.top = bestPos.top + 'px';
     bubble.style.left = bestPos.left + 'px';
   }
@@ -3153,7 +3168,27 @@ function startTutorialForStage(targetStageId, force = false) {
     window.removeEventListener('scroll', activeTutorialScrollHandler, true);
     window.removeEventListener('resize', activeTutorialScrollHandler);
   }
-  activeTutorialScrollHandler = () => updateTutorialPosition(true);
+  activeTutorialScrollHandler = (e) => {
+    if (e && e.type === 'resize') {
+      updateTutorialPosition(true, true);
+      return;
+    }
+    // エディタ・実行結果・使える文など内部パネルのスクロールではポップアウトを動かさない
+    const target = e ? e.target : null;
+    if (
+      target &&
+      target !== document &&
+      target !== window &&
+      target !== document.documentElement &&
+      target !== document.body &&
+      activeStepEl &&
+      typeof target.contains === 'function' &&
+      !target.contains(activeStepEl)
+    ) {
+      return;
+    }
+    updateTutorialPosition(true, false);
+  };
   window.addEventListener('scroll', activeTutorialScrollHandler, true);
   window.addEventListener('resize', activeTutorialScrollHandler);
 
@@ -3174,6 +3209,7 @@ function startTutorialForStage(targetStageId, force = false) {
 
     activeStepEl = el;
     activeStepCfg = step;
+    stepAnchorOffset = null;
 
     text.style.whiteSpace = 'pre-line';
     text.textContent = step.text;
@@ -3252,9 +3288,9 @@ function startTutorialForStage(targetStageId, force = false) {
       nextBtn.textContent = (index === steps.length - 1) ? `ステージ${targetNum}へ ▶` : '次へ ▶';
     }
 
-    updateTutorialPosition(index === 0);
+    updateTutorialPosition(index === 0, true);
     setTimeout(() => {
-      updateTutorialPosition(false);
+      updateTutorialPosition(false, true);
     }, 20);
   }
 
