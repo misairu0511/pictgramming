@@ -1322,8 +1322,52 @@ if (btnShowHint) {
   }
 
 
-canvas.addEventListener("mousemove", showPartTooltip);
-canvas.addEventListener("mouseleave", hidePartTooltip);
+const btnMeasureTool = document.getElementById("btn-measure-tool");
+if (btnMeasureTool) {
+  btnMeasureTool.addEventListener("click", () => {
+    const nextEnabled = !(engine.measure && engine.measure.enabled);
+    engine.setMeasureEnabled(nextEnabled);
+    btnMeasureTool.classList.toggle("active", nextEnabled);
+    btnMeasureTool.setAttribute("aria-pressed", String(nextEnabled));
+    btnMeasureTool.textContent = nextEnabled ? "📏 距離を測る：ON" : "📏 距離を測る";
+    canvas.classList.toggle("measure-active", nextEnabled);
+    if (nextEnabled) {
+      hidePartTooltip();
+    }
+  });
+}
+
+function getCanvasPointerCoords(event) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (event.clientX - rect.left) * (canvas.width / rect.width),
+    y: (event.clientY - rect.top) * (canvas.height / rect.height)
+  };
+}
+
+canvas.addEventListener("click", (event) => {
+  if (engine.measure && engine.measure.enabled) {
+    const coords = getCanvasPointerCoords(event);
+    engine.handleMeasureClick(coords.x, coords.y);
+  }
+});
+
+canvas.addEventListener("mousemove", (event) => {
+  if (engine.measure && engine.measure.enabled) {
+    hidePartTooltip();
+    const coords = getCanvasPointerCoords(event);
+    engine.setMeasureHover(coords.x, coords.y);
+    return;
+  }
+  showPartTooltip(event);
+});
+
+canvas.addEventListener("mouseleave", () => {
+  hidePartTooltip();
+  if (engine.measure && engine.measure.enabled) {
+    engine.setMeasureHover(null, null);
+  }
+});
 
 editor.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {

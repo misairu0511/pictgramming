@@ -233,6 +233,13 @@ class PictoEngine {
       });
     };
 
+    this.measure = {
+      enabled: false,
+      start: null,
+      end: null,
+      hover: null
+    };
+
     this.reset();
   }
 
@@ -261,7 +268,60 @@ class PictoEngine {
   loadStage(stageId) {
     this.currentStageId = stageId;
     this.currentTestCase = 0;
+    if (this.measure) {
+      this.measure.start = null;
+      this.measure.end = null;
+      this.measure.hover = null;
+    }
     this.reset();
+  }
+
+  setMeasureEnabled(enabled) {
+    if (!this.measure) {
+      this.measure = { enabled: false, start: null, end: null, hover: null };
+    }
+    this.measure.enabled = Boolean(enabled);
+    if (!this.measure.enabled) {
+      this.measure.start = null;
+      this.measure.end = null;
+      this.measure.hover = null;
+    }
+    this.draw();
+  }
+
+  handleMeasureClick(canvasX, canvasY) {
+    if (!this.measure || !this.measure.enabled) return;
+    const pt = {
+      x: Math.max(0, Math.min(this.canvas.width, canvasX)),
+      y: Math.max(0, Math.min(this.canvas.height, canvasY))
+    };
+    if (!this.measure.start || this.measure.end) {
+      this.measure.start = pt;
+      this.measure.end = null;
+      this.measure.hover = null;
+    } else {
+      this.measure.end = pt;
+      this.measure.hover = null;
+    }
+    this.draw();
+  }
+
+  setMeasureHover(canvasX, canvasY) {
+    if (!this.measure || !this.measure.enabled) return;
+    if (canvasX === null || canvasY === null) {
+      if (this.measure.hover !== null) {
+        this.measure.hover = null;
+        this.draw();
+      }
+      return;
+    }
+    if (this.measure.start && !this.measure.end) {
+      this.measure.hover = {
+        x: Math.max(0, Math.min(this.canvas.width, canvasX)),
+        y: Math.max(0, Math.min(this.canvas.height, canvasY))
+      };
+      this.draw();
+    }
   }
 
   setTestCase(caseIndex) {
@@ -1125,6 +1185,7 @@ class PictoEngine {
     this.drawItem(true);
     this.drawParticles();
     this.drawLegend();
+    this.drawMeasureTool();
   }
 
   drawPoints() {
@@ -2012,6 +2073,123 @@ async playGhost(events) {
     ctx.fillText("向く", boxX + 120, boxY + 45);
 
     ctx.restore();
+  }
+
+  drawMeasureTool() {
+    if (!this.measure || !this.measure.enabled || !this.measure.start) return;
+    const ctx = this.ctx;
+    const { start, end, hover } = this.measure;
+
+    const drawPoint = (p) => {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(124, 58, 237, 0.22)";
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 6, 0, Math.PI * 2);
+      ctx.fillStyle = "#7c3aed";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#ffffff";
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const drawDistanceLabel = (p1, p2, isPreview) => {
+      const dist = Math.round(this.distance(p1.x, p1.y, p2.x, p2.y));
+      const label = `距離: ${dist}`;
+      ctx.save();
+      ctx.font = "bold 13px sans-serif";
+      const measured = ctx.measureText ? ctx.measureText(label) : null;
+      const textW = (measured && typeof measured.width === "number") ? measured.width : label.length * 10;
+      const pillW = Math.max(76, textW + 20);
+      const pillH = 26;
+
+      let cx = (p1.x + p2.x) / 2;
+      let cy = (p1.y + p2.y) / 2 - 22;
+      if (cy - pillH / 2 < 8) {
+        cy = (p1.y + p2.y) / 2 + 22;
+      }
+      cx = Math.max(pillW / 2 + 8, Math.min(this.canvas.width - pillW / 2 - 8, cx));
+      cy = Math.max(pillH / 2 + 8, Math.min(this.canvas.height - pillH / 2 - 8, cy));
+
+      const rx = cx - pillW / 2;
+      const ry = cy - pillH / 2;
+
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") {
+        ctx.roundRect(rx, ry, pillW, pillH, 13);
+      } else {
+        ctx.rect(rx, ry, pillW, pillH);
+      }
+
+      if (isPreview) {
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.fill();
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = "#7c3aed";
+        ctx.stroke();
+        ctx.fillStyle = "#6d28d9";
+      } else {
+        ctx.shadowColor = "rgba(15, 23, 42, 0.25)";
+        ctx.shadowBlur = 8;
+        ctx.shadowOffsetY = 2;
+        ctx.fillStyle = "#7c3aed";
+        ctx.fill();
+        ctx.shadowColor = "transparent";
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#ffffff";
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+      }
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, cx, cy);
+      ctx.restore();
+    };
+
+    if (end) {
+      // 確定した線（白縁取り＋紫実線）
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.lineWidth = 5.5;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#7c3aed";
+      ctx.stroke();
+      ctx.restore();
+
+      drawPoint(start);
+      drawPoint(end);
+      drawDistanceLabel(start, end, false);
+    } else {
+      // 1点目クリック後のプレビュー線（カーソルがキャンバス上にあるとき）
+      if (hover) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(start.x, start.y);
+        ctx.lineTo(hover.x, hover.y);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "rgba(124, 58, 237, 0.55)";
+        ctx.setLineDash([6, 4]);
+        ctx.stroke();
+        ctx.restore();
+
+        drawDistanceLabel(start, hover, true);
+      }
+      drawPoint(start);
+    }
   }
 
   lerp(start, end, progress) {
