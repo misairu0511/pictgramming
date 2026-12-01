@@ -168,6 +168,87 @@ const STAGE_INFO = {
   }
 };
 
+const CLEARED_STAGES_STORAGE_KEY = "pictgramming_cleared_stages";
+
+function loadClearedStages() {
+  const result = new Set();
+  try {
+    const raw = safeGetStorage(CLEARED_STAGES_STORAGE_KEY);
+    if (raw) {
+      const arr = JSON.parse(raw);
+      if (Array.isArray(arr)) {
+        arr.forEach(id => {
+          if (typeof id === "string" && /^stage([1-9]|10)$/.test(id)) {
+            result.add(id);
+          }
+        });
+      }
+    }
+  } catch (_) {}
+  return result;
+}
+
+const clearedStagesSet = loadClearedStages();
+
+function saveClearedStages() {
+  safeSetStorage(CLEARED_STAGES_STORAGE_KEY, JSON.stringify(Array.from(clearedStagesSet)));
+}
+
+function renderClearProgressUI() {
+  const badge = document.getElementById("clear-progress-badge");
+  const textEl = document.getElementById("clear-progress-text");
+  const stepsEl = document.getElementById("clear-progress-steps");
+  if (!badge || !textEl || !stepsEl) return;
+
+  const clearedNums = Array.from(clearedStagesSet)
+    .map(id => parseInt(id.replace("stage", ""), 10))
+    .filter(n => !isNaN(n) && n >= 1 && n <= 10);
+  const maxCleared = clearedNums.length > 0 ? Math.max(...clearedNums) : 0;
+  const allCleared = clearedNums.length === 10;
+
+  if (clearedNums.length === 0) {
+    textEl.textContent = "🏆 未クリア";
+  } else if (allCleared) {
+    textEl.textContent = "🎉 全10ステージクリア！";
+  } else if (clearedNums.length === maxCleared) {
+    textEl.textContent = `🏆 ステージ${maxCleared}までクリア`;
+  } else {
+    textEl.textContent = `🏆 ステージ${maxCleared}までクリア（${clearedNums.length}/10）`;
+  }
+  badge.classList.toggle("all-cleared", allCleared);
+
+  const curStageId = stageSelect ? stageSelect.value : "stage1";
+  stepsEl.innerHTML = "";
+  for (let n = 1; n <= 10; n++) {
+    const stId = `stage${n}`;
+    const isCleared = clearedStagesSet.has(stId);
+    const isCurrent = curStageId === stId;
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `clear-step-pill${isCleared ? " cleared" : ""}${isCurrent ? " current" : ""}`;
+    pill.textContent = String(n);
+    pill.title = `ステージ${n}：${isCleared ? "クリア済み" : "未クリア"}（クリックで移動）`;
+    pill.addEventListener("click", () => {
+      if (typeof isRunning !== "undefined" && isRunning) return;
+      if (!stageSelect) return;
+      if (stageSelect.value !== stId) {
+        stageSelect.value = stId;
+        stageSelect.dispatchEvent(new Event("change"));
+      }
+    });
+    stepsEl.appendChild(pill);
+  }
+}
+
+function markStageCleared(stageId) {
+  if (typeof stageId !== "string" || !/^stage([1-9]|10)$/.test(stageId)) return;
+  if (!clearedStagesSet.has(stageId)) {
+    clearedStagesSet.add(stageId);
+    saveClearedStages();
+  }
+  renderClearProgressUI();
+}
+
 function updateStageMissionUI(stageId) {
   const activeId = (typeof engine !== "undefined" && engine.currentStageId && engine.currentStageId.startsWith("tut"))
     ? engine.currentStageId
@@ -175,6 +256,7 @@ function updateStageMissionUI(stageId) {
   const info = STAGE_INFO[activeId] || STAGE_INFO[stageId] || STAGE_INFO.stage1;
   if (stageTitleEl) stageTitleEl.textContent = info.title;
   if (stageGoalBannerEl) stageGoalBannerEl.textContent = info.goal;
+  renderClearProgressUI();
 }
 
 function updateStage8TestUI(stageId) {
@@ -572,35 +654,123 @@ const sessionId = "session_" + new Date().toISOString().replace(/[:.]/g, "-").sl
 let logCount = parseInt(safeGetStorage("pictgramming_log_count") || "0", 10);
 let hintCount = parseInt(safeGetStorage("pictgramming_hint_count") || "0", 10);
 
+// 送信失敗時・送信中タブ終了時のサイレント自動再送キュー（固定docIdのため重複しない）
+const PENDING_LOGS_STORAGE_KEY = "pictgramming_pending_logs";
+let isFlushingPendingLogs = false;
+
+function readPendingLogsMap() {
+  try {
+    const raw = safeGetStorage(PENDING_LOGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function writePendingLogsMap(map) {
+  try {
+    const keys = Object.keys(map);
+    // 容量肥大化を防ぐため最大40件まで保持
+    if (keys.length > 40) {
+      keys.slice(0, keys.length - 40).forEach(k => delete map[k]);
+    }
+    safeSetStorage(PENDING_LOGS_STORAGE_KEY, JSON.stringify(map));
+  } catch (_) {}
+}
+
+function enqueuePendingLog(docId, payload) {
+  if (!docId || !payload) return;
+  const map = readPendingLogsMap();
+  map[docId] = payload;
+  writePendingLogsMap(map);
+}
+
+function dequeuePendingLog(docId) {
+  if (!docId) return;
+  const map = readPendingLogsMap();
+  if (Object.prototype.hasOwnProperty.call(map, docId)) {
+    delete map[docId];
+    writePendingLogsMap(map);
+  }
+}
+
+async function flushPendingLogs() {
+  if (isFlushingPendingLogs || !db) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+  const map = readPendingLogsMap();
+  const entries = Object.entries(map);
+  if (entries.length === 0) return;
+
+  isFlushingPendingLogs = true;
+  let sentAny = false;
+  try {
+    for (const [docId, payload] of entries) {
+      try {
+        await db.collection('logs').doc(docId).set(payload);
+        dequeuePendingLog(docId);
+        sentAny = true;
+        console.log(`Pending log flushed to Firebase with ID: ${docId}`);
+      } catch (e) {
+        console.warn(`Retry deferred for ${docId}:`, e);
+        break;
+      }
+    }
+  } finally {
+    isFlushingPendingLogs = false;
+  }
+
+  if (sentAny && typeof checkHintLock === "function") {
+    checkHintLock();
+  }
+}
+
+function saveLogDocumentWithRetry(docId, payload, onSuccess) {
+  enqueuePendingLog(docId, payload);
+  return db.collection('logs').doc(docId).set(payload)
+    .then(() => {
+      dequeuePendingLog(docId);
+      console.log(`Log saved to Firebase with ID: ${docId}`);
+      if (typeof onSuccess === "function") onSuccess();
+      flushPendingLogs();
+    })
+    .catch(e => {
+      console.error(`Firebase log upload failed (will auto-retry): ${docId}`, e);
+    });
+}
+
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("online", () => {
+    flushPendingLogs();
+  });
+}
+
 async function saveHintViewLog(actionType, targetId, score) {
   if (!userId) return;
   const stageId = stageSelect ? stageSelect.value : "stage1";
   const activeId = (typeof engine !== "undefined" && engine.currentStageId) ? engine.currentStageId : stageId;
   if (stageId === "stage0" || activeId.startsWith("tut")) return; // 不要なログ（チュートリアル）を弾く
   const elapsedSeconds = Math.round((Date.now() - stageStartTime) / 1000);
-  try {
-    hintCount++;
-    safeSetStorage("pictgramming_hint_count", hintCount);
-    const customHintDocId = `${userId}_hint${hintCount}`;
-    const nicknameVal = (typeof nicknameInput !== "undefined" && nicknameInput && nicknameInput.value.trim())
-      ? nicknameInput.value.trim()
-      : (safeGetStorage("pictgramming_nickname") || "名無し");
-    await db.collection('logs').doc(customHintDocId).set({
-      eventType: 'hint_view',
-      userId: userId,
-      nickname: nicknameVal,
-      sessionId: sessionId,
-      stageId: stageId,
-      timestamp: new Date().toISOString(),
-      elapsedSeconds: elapsedSeconds,
-      hintActionType: actionType,
-      targetHintLogId: targetId,
-      scoreWhenHintViewed: score
-    });
-    console.log(`Hint log saved to Firebase with ID: ${customHintDocId}`);
-  } catch (e) {
-    console.error("Failed to save hint view log", e);
-  }
+  hintCount++;
+  safeSetStorage("pictgramming_hint_count", hintCount);
+  const customHintDocId = `${userId}_hint${hintCount}`;
+  const nicknameVal = (typeof nicknameInput !== "undefined" && nicknameInput && nicknameInput.value.trim())
+    ? nicknameInput.value.trim()
+    : (safeGetStorage("pictgramming_nickname") || "名無し");
+  const hintPayload = {
+    eventType: 'hint_view',
+    userId: userId,
+    nickname: nicknameVal,
+    sessionId: sessionId,
+    stageId: stageId,
+    timestamp: new Date().toISOString(),
+    elapsedSeconds: elapsedSeconds,
+    hintActionType: actionType,
+    targetHintLogId: targetId,
+    scoreWhenHintViewed: score
+  };
+  await saveLogDocumentWithRetry(customHintDocId, hintPayload);
 }
 
 
@@ -697,13 +867,14 @@ window.restoreHintState = async function(stageId) {
 };
 // -----------------------------
 
-// 既存ドキュメントの最大番号と同期して上書きを防止
+// 既存ドキュメントの最大番号およびクリア済みステージを同期
 (async function syncUserLogCounts() {
   if (!userId || !db) return;
   try {
     const snap = await db.collection('logs').where('userId', '==', userId).get();
     let maxLog = logCount;
     let maxHint = hintCount;
+    let clearedUpdated = false;
     snap.forEach(doc => {
       const id = doc.id || "";
       const logMatch = id.match(/_log(\d+)$/);
@@ -714,6 +885,14 @@ window.restoreHintState = async function(stageId) {
       if (hintMatch) {
         maxHint = Math.max(maxHint, parseInt(hintMatch[1], 10));
       }
+      const data = typeof doc.data === "function" ? doc.data() : null;
+      if (data && data.eventType !== "hint_view" && data.goalResult === "ゴールした") {
+        const stId = data.stageId;
+        if (typeof stId === "string" && /^stage([1-9]|10)$/.test(stId) && !clearedStagesSet.has(stId)) {
+          clearedStagesSet.add(stId);
+          clearedUpdated = true;
+        }
+      }
     });
     if (maxLog > logCount) {
       logCount = maxLog;
@@ -723,7 +902,12 @@ window.restoreHintState = async function(stageId) {
       hintCount = maxHint;
       safeSetStorage("pictgramming_hint_count", hintCount);
     }
+    if (clearedUpdated) {
+      saveClearedStages();
+      renderClearProgressUI();
+    }
   } catch (_) {}
+  flushPendingLogs();
 })();
 
 const nicknameInput = document.getElementById("user-nickname");
@@ -1265,6 +1449,7 @@ if (btnShowHint) {
       }
     } catch (e) {
       console.error(e);
+      addLog("通信エラーのためヒントを取得できませんでした。もう一度お試しください。", "error", false);
     } finally {
       isRunning = false;
       btnShowHint.disabled = false;
@@ -1729,20 +1914,19 @@ async function runProgram() {
         logCount++;
         safeSetStorage("pictgramming_log_count", logCount);
         const customDocId = `${userId}_log${logCount}`;
-        db.collection('logs').doc(customDocId).set(currentLogSession)
-          .then(() => {
-             console.log(`Log saved to Firebase with ID: ${customDocId}`);
-             if (typeof checkHintLock === 'function') checkHintLock();
-          })
-          .catch(e => console.error("Firebase log upload failed", e));
+        saveLogDocumentWithRetry(customDocId, currentLogSession, () => {
+          if (typeof checkHintLock === 'function') checkHintLock();
+        });
       } else {
         if (typeof checkHintLock === 'function') checkHintLock();
       }
         
+      const completedStageId = currentLogSession.stageId;
       currentLogSession = null;
       
       if (finalGoalResult === "ゴールした" && (!isTutorialRun || (typeof USE_FREE_TUTORIAL_MODE !== "undefined" && USE_FREE_TUTORIAL_MODE))) {
         if (!isTutorialRun) {
+          markStageCleared(completedStageId);
           updateStageLocks(true);
         }
         const clearOverlay = document.getElementById("clear-overlay");
